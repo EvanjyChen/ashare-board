@@ -332,8 +332,10 @@
       <div class="hint">买入价格请填已含费用的成本单价，不重复扣费。卖出税费：A 股留空自动估算，可填实际税费合计覆盖。港股不计算税费，请在下方填写实际人民币净到账。</div>
       <input type="number" id="sellFeeTotal" placeholder="A 股卖出佣金及税费合计（人民币）" min="0" step="0.01">
       <details><summary>港股通手工结算（不计算佣金税费）</summary>
+        <label for="hkBuyDebit">买入实际人民币扣款（含费用）</label>
+        <input type="number" id="hkBuyDebit" min="0.01" step="0.01" placeholder="按交割单填写；留空按交易日汇率计算">
         <input type="number" id="hkNetSettlement" min="0" step="0.01" placeholder="卖出实际人民币净到账（已扣全部费用）">
-        <div class="hint">仅港股卖出使用。留空先按参考／结算汇率记录未扣费预估现金；收到交割单后，在该笔流水点击“手工结算”写入实际净到账。买入成本已含费。</div>
+        <div class="hint">港股卖出净到账留空时，先按参考／结算汇率记录未扣费预估现金；收到交割单后，在该笔流水点击“手工结算”写入实际净到账。买入成本已含费。</div>
       </details>
       <div class="trade-row">
         <button class="btn btn-buy" id="buyBtn">买入</button>
@@ -1165,7 +1167,22 @@ function doTrade(isBuy) {
   if (!price || price <= 0) { toast("请输入有效价格"); return; }
   if (!qty || qty <= 0) { toast("请输入有效数量"); return; }
   const amount = Math.round(price * qty * 100) / 100;
-  const tradeFx = /^hk/.test(code) ? FxPolicy.trade(connectFx, tradeDateStr(), isBuy) : {rate:1,status:'settled'};
+  let tradeFx = /^hk/.test(code) ? FxPolicy.trade(connectFx, tradeDateStr(), isBuy) : {rate:1,status:'settled'};
+  let buyDebit=null;
+  if (isBuy && /^hk/.test(code)) {
+    const field=$('hkBuyDebit');
+    if (field.validity.badInput || field.value.trim()!=='') {
+      buyDebit=Number(field.value);
+      if (!field.validity.valid || !Number.isFinite(buyDebit) || buyDebit<=0 || !(amount>0 && Number.isFinite(amount))) {
+        toast('请按交割单填写买入实际人民币扣款，精确到分'); return;
+      }
+      tradeFx={rate:buyDebit/amount,status:'manual'};
+    } else if (!tradeFx) {
+      field.closest('details').open=true;
+      field.focus();
+      toast('缺少该交易日的港股通汇率，请填写交割单实际人民币扣款后再次买入'); return;
+    }
+  }
   const rate = tradeFx && tradeFx.rate;
   if (!rate) { toast("该交易日期的港股通汇率尚未取得，不能用其他日期汇率结算；请刷新或使用交割单补录"); return; }
   let fees={total:0,source:''};
@@ -1173,7 +1190,7 @@ function doTrade(isBuy) {
     try { fees=SellFees.calculate(code,amount,tradeDateStr(),$('sellFeeTotal').value.trim()); }
     catch(e) { toast(e.message); return; }
   }
-  let cashAmountCny = Math.round((amount-fees.total) * rate * 100) / 100;
+  let cashAmountCny = buyDebit ?? Math.round((amount-fees.total) * rate * 100) / 100;
   let netProceedsNative=null;
   if (!isBuy && /^hk/.test(code)) {
     const input=$('hkNetSettlement').value.trim();
@@ -1224,6 +1241,7 @@ function doTrade(isBuy) {
   pushNow(); // 交易立即同步到云端看板
   $('sellFeeTotal').value='';
   $('hkNetSettlement').value='';
+  $('hkBuyDebit').value='';
   renderForm();    // 同步上方持仓表单
   renderAll();
   refreshQuotes(); // 新股票立即拉价；非交易时间也允许这次手动触发

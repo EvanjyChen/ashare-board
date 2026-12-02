@@ -63,6 +63,13 @@
       "sell": 0.875,
       "mid": 0.8495,
       "source": "https://www.sse.com.cn/services/hkexsc/home/exchange/data_1134.js"
+    },
+    "2026-12-02": {
+      "date": "2026-12-02",
+      "buy": 0.8236,
+      "sell": 0.8746,
+      "mid": 0.8491,
+      "source": "https://www.sse.com.cn/services/hkexsc/home/exchange/data_1134.js"
     }
   },
   "settlement": {
@@ -128,7 +135,14 @@
       "sell": 0.8495,
       "mid": 0.8495,
       "source": "https://www.sse.com.cn/services/hkexsc/home/ratios/data_1136.js"
+    },
+    "2026-12-02": {
+      "date": "2026-12-02",
+      "buy": 0.849,
+      "sell": 0.8492,
+      "mid": 0.8491,
+      "source": "https://www.sse.com.cn/services/hkexsc/home/ratios/data_1136.js"
     }
   },
-  "updatedAt": "2026-12-01T15:59:31.875922+00:00"
+  "updatedAt": "2026-12-02T13:34:20.772669+00:00"
 }
