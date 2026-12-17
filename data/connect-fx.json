@@ -282,7 +282,14 @@
       "sell": 0.85589,
       "mid": 0.8557,
       "source": "https://www.sse.com.cn/services/hkexsc/home/ratios/data_1136.js"
+    },
+    "2026-12-17": {
+      "date": "2026-12-17",
+      "buy": 0.8577,
+      "sell": 0.8577,
+      "mid": 0.8577,
+      "source": "https://www.sse.com.cn/services/hkexsc/home/ratios/data_1136.js"
     }
   },
-  "updatedAt": "2026-12-17T12:55:36.095300+00:00"
+  "updatedAt": "2026-12-17T18:24:19.567396+00:00"
 }
