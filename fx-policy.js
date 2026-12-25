@@ -32,13 +32,23 @@
     const q=options[0];
     return {...q,estimated:true,label:target.label+' · 备用估算（'+(q.source||'缓存')+'）'};
   }
+  function validPair(q,date) {
+    return /^\d{4}-\d{2}-\d{2}$/.test(date) && q && Number.isFinite(q.buy) && Number.isFinite(q.sell) && q.buy>0.1 && q.buy<2 && q.sell>0.1 && q.sell<2;
+  }
   function validReference(q,date) {
-    return /^\d{4}-\d{2}-\d{2}$/.test(date) && q && Number.isFinite(q.buy) && Number.isFinite(q.sell) && q.buy>0.1 && q.sell>=q.buy && q.sell<2;
+    return validPair(q,date) && q.buy<=q.sell;
+  }
+  function mergeRates(old, incoming, validate) {
+    const out=Object.assign({},old||{});
+    Object.entries(incoming||{}).forEach(([date,q])=>{if(validate(q,date))out[date]=q;});
+    return out;
   }
   function mergeReference(old, incoming) {
-    const out=Object.assign({},old||{});
-    Object.entries(incoming||{}).forEach(([date,q])=>{if(validReference(q,date))out[date]=q;});
-    return out;
+    return mergeRates(old, incoming, validReference);
+  }
+  // Settlement ratios can cross. Keep each side as published for trade().
+  function mergeSettlement(old, incoming) {
+    return mergeRates(old, incoming, validPair);
   }
   function reference(data, day) {
     const records=data && data.reference || {};
@@ -59,7 +69,7 @@
     const amount=Math.round(actual*100)/100;
     return {amount,cash:Math.round((cash+(tx.type==='卖出'?1:-1)*(amount-tx.cashAmountCny))*100)/100};
   }
-  const api={select,resolve,valid,reference,trade,reconcile,mergeReference};
+  const api={select,resolve,valid,reference,trade,reconcile,mergeReference,mergeSettlement};
   if (typeof module!=='undefined' && module.exports) module.exports=api;
   else root.FxPolicy=api;
 })(typeof window==='undefined' ? globalThis : window);

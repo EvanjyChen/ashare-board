@@ -451,7 +451,7 @@
   </div>
 </div>
 
-<script src="fx-policy.js?v=connect-resilient-4"></script>
+<script src="fx-policy.js?v=connect-resilient-5"></script>
 <script src="sell-fees.js?v=1"></script>
 <script>
 "use strict";
@@ -1531,7 +1531,7 @@ function calcLiveDayPnl(code, currentQty, currentPrice, prevClose) {
  * 盈亏与占比计算（口径见需求说明）
  * =================================================================== */
 let connectFx = {"version": 1, "reference": {"2026-11-19": {"date": "2026-11-19", "buy": 0.8241, "sell": 0.8751, "mid": 0.8496, "source": "https://www.sse.com.cn/services/hkexsc/home/exchange/data_1134.js"}}, "settlement": {"2026-11-19": {"date": "2026-11-19", "buy": 0.84959, "sell": 0.84961, "mid": 0.8496, "source": "https://www.sse.com.cn/services/hkexsc/home/ratios/data_1136.js"}}, "updatedAt": "2026-11-19T17:50:37.484694+00:00"};
-try { const saved=JSON.parse(localStorage.getItem("ashare_connect_fx_v1")); if (saved && saved.reference && saved.settlement) { connectFx.reference=FxPolicy.mergeReference(connectFx.reference,saved.reference); connectFx.settlement=FxPolicy.mergeReference(connectFx.settlement,saved.settlement); } } catch(e) {}
+try { const saved=JSON.parse(localStorage.getItem("ashare_connect_fx_v1")); if (saved && saved.reference && saved.settlement) { connectFx.reference=FxPolicy.mergeReference(connectFx.reference,saved.reference); connectFx.settlement=FxPolicy.mergeSettlement(connectFx.settlement,saved.settlement); } } catch(e) {}
 let hkdCny = null;
 let fxValuationCache=null, fxReferenceFailed=false;
 try { fxValuationCache=JSON.parse(localStorage.getItem("ashare_fx_valuation_v1")); } catch(e) {}
@@ -1617,7 +1617,7 @@ async function loadFxArchive() {
           const data=await response.json();
           if(data.version!==1 || !FxPolicy.reference(data,chinaDate()))throw new Error('Invalid FX');
           connectFx.reference=FxPolicy.mergeReference(connectFx.reference,data.reference);
-          connectFx.settlement=FxPolicy.mergeReference(connectFx.settlement,data.settlement);
+          connectFx.settlement=FxPolicy.mergeSettlement(connectFx.settlement,data.settlement);
           try { localStorage.setItem('ashare_connect_fx_v1',JSON.stringify(connectFx)); } catch(e) {}
           updated=true; break;
         } catch(e) {}

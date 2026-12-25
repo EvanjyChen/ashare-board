@@ -8,7 +8,10 @@ def parse(text,suffix=''):
   return m[1].strip()
  date=get('VALID_DATE');dt.date.fromisoformat(date)
  buy,sell=float(get('BUY_PRICE')),float(get('SELL_PRICE'))
- if not 0.1<buy<=sell<2:raise ValueError('Invalid FX')
+ # Settlement ratios reflect net conversion costs and can cross. Never swap sides.
+ if not (0.1 < buy < 2 and 0.1 < sell < 2) or (suffix != '_clear' and buy > sell):
+  kind = 'settlement' if suffix == '_clear' else 'reference'
+  raise ValueError(f'Invalid FX {kind} {date}: buy={buy}, sell={sell}')
  return {'date':date,'buy':buy,'sell':sell,'mid':round((buy+sell)/2,8)}
 def main():
  p=ROOT/'data/connect-fx.json';d=json.loads(p.read_text()) if p.exists() else {'version':1,'reference':{},'settlement':{}}

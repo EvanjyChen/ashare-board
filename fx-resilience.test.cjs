@@ -52,3 +52,26 @@ test('Sina backup recovers Tencent failure, while all backup failures preserve r
   c.fxScript=async()=>{throw Error('offline')};vm.runInContext('liveFx=null;',c);
   await c.refreshFxFallback();amounts(c,.8496);
 });
+
+test('settlement preserves both published sides on fetch and cache reload',async()=>{
+  const day='2026-11-20';
+  const pair={buy:.851,sell:.849};
+  const data={version:1,reference:{'2026-11-19':{buy:.82,sell:.88},[day]:pair},settlement:{[day]:pair}};
+  const {c,cache}=fixture({},async()=>({ok:true,json:async()=>data}));
+  await c.loadFxArchive();
+  for (const ctx of [c,fixture(Object.fromEntries(cache)).c]) {
+    const archive=vm.runInContext('connectFx',ctx);
+    assert.equal(archive.reference[day],undefined);
+    assert.deepEqual(FxPolicy.trade(archive,day,true),{rate:.849,status:'settled'});
+    assert.deepEqual(FxPolicy.trade(archive,day,false),{rate:.851,status:'settled'});
+  }
+});
+
+test('invalid settlement cannot overwrite a saved pair',()=>{
+  const day='2026-11-20', saved={[day]:{buy:.851,sell:.849}};
+  for(const bad of [0,.1,2,NaN,Infinity,'0.85']) {
+    for(const pair of [{buy:bad,sell:.85},{buy:.85,sell:bad}]) {
+      assert.deepEqual(FxPolicy.mergeSettlement(saved,{[day]:pair}),saved);
+    }
+  }
+});
