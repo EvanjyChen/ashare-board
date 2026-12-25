@@ -1536,9 +1536,36 @@ let hkdCny = null;
 let fxValuationCache=null, fxReferenceFailed=false;
 try { fxValuationCache=JSON.parse(localStorage.getItem("ashare_fx_valuation_v1")); } catch(e) {}
 const fxBootstrap = {"rate": 0.853, "quotedAt": "2026-11-20T01:39:48+08:00", "source": "腾讯最近已知报价（启动备用）"};
-let liveFx = null, fxCache = null, fxDaily = null, fxBusy = false, fxDailyAttempt = 0, fxArchive = null, fxArchiveFetched = 0, fxArchiveLoading = null;
+let liveFx = null, fxCache = null, fxDaily = null, fxBusy = false, fxDailyAttempt = 0, fxArchiveFetched = 0, fxArchiveLoading = null;
 try { fxCache=JSON.parse(localStorage.getItem('ashare_fx_last_v1')); fxDaily=JSON.parse(localStorage.getItem('ashare_fx_daily_v1')); } catch(e) {}
-try { fxArchive = JSON.parse(localStorage.getItem('ashare_fx_archive_v1')); } catch(e) {}
+// The HKEX session calendar is independent of Stock Connect FX publication dates.
+let hkCalendar = null;
+function parseHkCalendar(data) {
+  if (!data || data.version !== 1 || !data.validFrom || !data.validThrough ||
+      !Array.isArray(data.sessions) || !data.sessions.length) return null;
+  const dates = data.sessions.map(s => s && s.date);
+  if (!dates.every((date,i) => /^\d{4}-\d{2}-\d{2}$/.test(date) && (!i || dates[i-1] < date))) return null;
+  return {from:data.validFrom, through:data.validThrough, dates};
+}
+try { hkCalendar = parseHkCalendar(JSON.parse(localStorage.getItem('ashare_fx_archive_v1'))); } catch(e) {}
+async function loadHkCalendar() {
+  try {
+    const response = await fetch('data/hkd-cny.json', {signal:AbortSignal.timeout(8000)});
+    if (!response.ok) return;
+    const data = await response.json();
+    const calendar = parseHkCalendar(data);
+    const day = chinaDate();
+    if (!calendar || day < calendar.from || day > calendar.through) return;
+    hkCalendar = calendar;
+    localStorage.setItem('ashare_fx_archive_v1', JSON.stringify(data));
+  } catch(e) { /* Retain the last verified calendar when offline. */ }
+}
+function hkClosedAfter(day) {
+  if (!hkCalendar || day < hkCalendar.from || day > hkCalendar.through) return null;
+  const dates = hkCalendar.dates;
+  const next = dates.findIndex(date => date >= day);
+  return next > 0 && dates[next] > day ? dates[next-1] : null;
+}
 function applyFxPolicy() {
   const reference = FxPolicy.reference(connectFx, chinaDate());
   const chosen = reference || FxPolicy.resolve(null, liveFx, [fxValuationCache, fxCache, fxDaily, fxBootstrap], Date.now());
@@ -1655,6 +1682,7 @@ function calc() {
   let todayPnl = 0;     // 今日盈亏按当日交易批次计算：昨仓以昨收为基准，今日买入以买入价为基准
   let todayComplete = true;
   const today = chinaDate();
+  const lastHkSession = hkClosedAfter(today);
   const dayCodes = new Set((state.txs || []).filter(function(tx) {
     return tx && (tx.type === '买入' || tx.type === '卖出') && (tx.tradeDate || beijingDate(tx.time)) === today;
   }).map(function(tx) { return normalizeCode(tx.code); }));
@@ -1678,7 +1706,10 @@ function calc() {
     const pnlPct = pnlBase > 0 && pnl !== null ? pnl / pnlBase * 100 : null;
     const dayRelevant = qty > 0 || dayCodes.has(r.code);
     const nativeDayPnl = q && q.date === today ? calcLiveDayPnl(r.code, qty, q.price, q.prevClose) : null;
-    const dayPnl = !dayRelevant ? 0 : (rate && nativeDayPnl !== null ? nativeDayPnl * rate : null);
+    // A holiday close still values the position. Never count its prior-session gain again.
+    const hkClosed = !!lastHkSession && /^hk/.test(r.code) && qty > 0 && !dayCodes.has(r.code) &&
+      price !== null && !!rate && (q.date === lastHkSession || q.date === today);
+    const dayPnl = !dayRelevant || hkClosed ? 0 : (rate && nativeDayPnl !== null ? nativeDayPnl * rate : null);
     const dayValueBase = (value || 0) + realizedTodayValue;
     const dayPnlPct = dayValueBase > 0 && dayPnl !== null ? dayPnl / dayValueBase * 100 : null;
     if (qty > 0 && (!rate || price === null)) stockValue = NaN;
@@ -1686,7 +1717,7 @@ function calc() {
     stockCost += pnlBase;
     if (dayRelevant && dayPnl === null) todayComplete = false;
     if (dayPnl !== null) todayPnl += dayPnl;
-    return { row: r, q: q, price: price, value: value, cost: activeCost, pnl: pnl, pnlPct: pnlPct, dayPnl: dayPnl, dayPnlPct: dayPnlPct, dayValueBase: dayValueBase, realizedPnl: realizedPnl };
+    return { row: r, q: q, hkClosed, price: price, value: value, cost: activeCost, pnl: pnl, pnlPct: pnlPct, dayPnl: dayPnl, dayPnlPct: dayPnlPct, dayValueBase: dayValueBase, realizedPnl: realizedPnl };
   });
   const totalPnl = items.reduce(function (sum, it) { return sum + (it.pnl || 0); }, 0); // 累计总盈亏 = 已实现 + 未实现
   const totalPnlPct = stockCost > 0 ? totalPnl / stockCost * 100 : null;
@@ -1733,6 +1764,7 @@ function renderOverview() {
   let detail=$('pnlCalculation');
   if (!detail) { detail=document.createElement('div'); detail.id='pnlCalculation'; detail.style.cssText='font-size:12px;line-height:1.6;margin-top:8px;overflow-wrap:anywhere'; tp.parentNode.appendChild(detail); }
   detail.textContent=chinaDate()+' · 按录入的交易日期逐股汇总（含今日清仓），不计转入、转出及调平。港股持仓按参考中间价估值，交易现金按流水记录，A 股扣已录入卖出税费；港股以手工净到账结算，未填前为未扣费预估；不含隔夜汇兑损益。'+(c.todayComplete ? '' : '部分行情未更新至今日、汇率缺失或持仓与流水不一致，暂不显示合计。');
+  if (c.items.some(it => it.hkClosed)) detail.textContent += ' 港股休市，今日盈亏按 0 计。';
   tp.className = "v " + pnlClass(c.todayPnl);
 
   const ap = $("totalPnl");
@@ -1743,10 +1775,10 @@ function renderOverview() {
   pp.textContent = c.totalPnlPct === null ? "--" : fmtSigned(c.totalPnlPct) + "%";
   pp.className = "v " + pnlClass(c.totalPnlPct);
 
-  // 行情日期：取任意一只股票的日期
-  let d = "";
-  for (const code in quotes) { if (quotes[code].date) { d = quotes[code].date; break; } }
-  $("quoteDate").textContent = d || "--";
+  // A-share and HK holdings can legitimately have different market dates.
+  const dates = [...new Set(c.items.filter(it => it.row.qty > 0 && it.q && it.q.date).map(it => it.q.date))].sort();
+  const fallback = Object.values(quotes).find(q => q && q.date);
+  $("quoteDate").textContent = dates.join(' / ') || (fallback && fallback.date) || "--";
 }
 
 // 简单环形进度（SVG），pct 0~100
@@ -1800,7 +1832,7 @@ function comparePortrait(a,b) {
 }
 function currentPortraitRows() {
   return calc().items.filter(function(it) { return Number.isFinite(Number(it.row.qty)) && Number(it.row.qty) > 0; }).map(function(it) {
-    return { code:it.row.code, name:getStockName(it.row.code)||'未知', tags:getStockTags(it.row.code), q:it.q,
+    return { code:it.row.code, hkClosed:it.hkClosed, name:getStockName(it.row.code)||'未知', tags:getStockTags(it.row.code), q:it.q,
       qty:Number(it.row.qty), price:it.price, changePct:it.q ? it.q.changePct : null, value:it.value, pnl:it.pnl, pnlPct:it.pnlPct, dayPnl:it.dayPnl };
   });
 }
@@ -1809,7 +1841,7 @@ function renderPortrait(rows) {
   const header = '<tr><th>#</th>' + columns.map(function(c) { return '<th><button onclick="sortPortrait(\''+c[0]+'\')">'+c[1]+(portraitSort===c[0] ? (portraitDirection===1?' ↑':' ↓'):'')+'</button></th>'; }).join('') + '<th>标签</th></tr>';
   $('portraitTable').innerHTML = '<table><thead>'+header+'</thead><tbody>'+rows.slice().sort(comparePortrait).map(function(r,i) {
     const q=r.q||{}, digits=/^hk/.test(r.code)?3:2;
-    return '<tr><td>'+(i+1)+'</td><td>'+escapeHtml(r.name)+'<small>'+escapeHtml(r.code.toUpperCase())+'</small></td><td class="'+pnlClass(r.changePct)+'">'+fmtSigned(r.changePct)+'%</td><td class="'+pnlClass(r.changePct)+'">'+fmt(r.price,digits)+'</td><td>'+fmt(r.qty,0)+'</td><td>'+fmt(q.volumeRatio)+'</td><td>'+fmt(r.value)+'</td><td class="'+pnlClass(r.pnl)+'">'+fmtSigned(r.pnl)+'</td><td class="'+pnlClass(r.pnlPct)+'">'+fmtSigned(r.pnlPct)+(r.pnlPct == null?'':'%')+'</td><td class="'+pnlClass(r.dayPnl)+'">'+fmtSigned(r.dayPnl)+'</td><td class="'+pnlClass(q.change)+'">'+fmtSigned(q.change,digits)+'</td><td class="tags" title="'+escapeHtml(r.tags.join(' / '))+'">'+escapeHtml(r.tags.join(' / '))+'</td></tr>';
+    return '<tr><td>'+(i+1)+'</td><td>'+escapeHtml(r.name)+'<small>'+escapeHtml(r.code.toUpperCase())+'</small></td><td class="'+pnlClass(r.changePct)+'">'+fmtSigned(r.changePct)+'%</td><td class="'+pnlClass(r.changePct)+'">'+fmt(r.price,digits)+'</td><td>'+fmt(r.qty,0)+'</td><td>'+fmt(q.volumeRatio)+'</td><td>'+fmt(r.value)+'</td><td class="'+pnlClass(r.pnl)+'">'+fmtSigned(r.pnl)+'</td><td class="'+pnlClass(r.pnlPct)+'">'+fmtSigned(r.pnlPct)+(r.pnlPct == null?'':'%')+'</td><td class="'+pnlClass(r.dayPnl)+'">'+fmtSigned(r.dayPnl)+(r.hkClosed?'<small>休市</small>':'')+'</td><td class="'+pnlClass(q.change)+'">'+fmtSigned(q.change,digits)+'</td><td class="tags" title="'+escapeHtml(r.tags.join(' / '))+'">'+escapeHtml(r.tags.join(' / '))+'</td></tr>';
   }).join('')+'</tbody></table>' + (rows.length ? '' : '<div class="empty">暂无当前持仓</div>');
 }
 function renderWatchlists() {
@@ -1899,7 +1931,7 @@ function renderStockSection(parent, title, items) {
       '<div class="holding-grid">' +
         '<div><div class="label">当前价</div><div class="v big ' + pnlClass(q ? q.change : null) + '">' +
           (item.price !== null ? fmt(item.price) : "--") + '</div></div>' +
-        '<div><div class="label">日涨跌幅</div><div class="v big ' + pnlClass(q ? q.changePct : null) + '">' +
+        '<div><div class="label">' + (item.hkClosed ? '上个交易日涨跌幅' : '日涨跌幅') + '</div><div class="v big ' + pnlClass(q ? q.changePct : null) + '">' +
           (q && q.changePct !== null ? fmtSigned(q.changePct) + "%" : "--") + '</div></div>' +
         '<div><div class="label">成本价 / 数量</div><div class="v">' + (item.hasPositionRecord ? fmt(item.cost) + " / " + fmt(item.qty, 0) : "--") + '</div></div>' +
         '<div><div class="label">市值</div><div class="v">' + (item.value !== null ? fmt(item.value) : "--") + '</div></div>' +
@@ -1907,7 +1939,7 @@ function renderStockSection(parent, title, items) {
           (item.pnl !== null ? fmtSigned(item.pnl) : "--") + '</div></div>' +
         '<div><div class="label">累计盈亏率</div><div class="v ' + pnlClass(item.pnlPct) + '">' +
           (item.pnlPct !== null ? fmtSigned(item.pnlPct) + "%" : "--") + '</div></div>' +
-        '<div><div class="label">当日盈亏</div><div class="v ' + pnlClass(item.dayPnl) + '">' +
+        '<div><div class="label">当日盈亏' + (item.hkClosed ? ' · 休市' : '') + '</div><div class="v ' + pnlClass(item.dayPnl) + '">' +
           (item.dayPnl !== null ? fmtSigned(item.dayPnl) : "--") + '</div></div>' +
         '<div><div class="label">当日盈亏率</div><div class="v ' + pnlClass(item.dayPnlPct) + '">' +
           (item.dayPnlPct !== null ? fmtSigned(item.dayPnlPct) + "%" : "--") + '</div></div>' +
@@ -2105,6 +2137,7 @@ function buildStockCards(noteDate) {
       value: it ? it.value : null,
       pnl: pnl,
       pnlPct: pnlBase > 0 && pnl !== null ? pnl / pnlBase * 100 : (it ? it.pnlPct : null),
+      hkClosed: it && it.hkClosed,
       dayPnl: it ? it.dayPnl : null,
       dayPnlPct: it ? it.dayPnlPct : null,
       dayValueBase: it ? it.dayValueBase : 0,
@@ -2128,6 +2161,7 @@ function buildStockCards(noteDate) {
       value: it.value,
       pnl: it.pnl,
       pnlPct: it.pnlPct,
+      hkClosed: it.hkClosed,
       dayPnl: it.dayPnl,
       dayPnlPct: it.dayPnlPct,
       dayValueBase: it.dayValueBase,
@@ -3000,6 +3034,7 @@ function init() {
   suppressAutoPush = false;
   applyFxPolicy();
   refreshFxFallback();
+  loadHkCalendar().then(renderAll);
   loadFxArchive().then(function() { renderAll(); });
   setInterval(function() { applyFxPolicy(); renderAll(); refreshFxFallback(); loadFxArchive().then(function() { renderAll(); }); }, 30000);
   refreshQuotes(); // 首次打开总是拉一次（非交易时间也能看到最新收盘价）

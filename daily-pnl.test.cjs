@@ -6,7 +6,7 @@ function setup(rows,txs,quotes) {
   c.chinaDate=()=> '2026-11-05';
   return c;
 }
-const tx=(type,qty,price,date='2026-11-05')=>({type,qty,price,amount:qty*price,code:'sz000001',time:date+'T23:00:00.000Z'});
+const tx=(type,qty,price,date='2026-11-05')=>({type,qty,price,amount:qty*price,code:'sz000001',tradeDate:date,time:date+'T23:00:00.000Z'});
 const quote={sz000001:{price:12,prevClose:10,date:'2026-11-05'}};
 let c=setup([{code:'sz000001',qty:100,cost:9}],[],quote);
 assert.equal(c.calc().todayPnl,200);
