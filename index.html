@@ -1305,17 +1305,19 @@ function fetchEastmoney(codes) {
       if (p) secids.push((p.mkt === "HK" ? "116." : p.mkt === "SH" ? "1." : "0.") + p.num);
     });
     if (!secids.length) return reject(new Error("eastmoney: no valid code"));
-    const cbName = "__emQuoteCb";
+    const cbName = "__emQuoteCb" + Date.now();
     const s = document.createElement("script");
     s.src = CONFIG.EASTMONEY_API + "?fltt=2&invt=2&fields=f12,f13,f14,f2,f17,f18,f124&secids=" +
       secids.join(",") + "&cb=" + cbName + "&_=" + Date.now();
+    const timer = setTimeout(() => s.onerror(), 4500);
     window[cbName] = function (json) {
+      clearTimeout(timer);
       s.remove();
       try { delete window[cbName]; } catch (e) { window[cbName] = undefined; }
       const out = {};
       if (json && json.rc === 0 && json.data && Array.isArray(json.data.diff)) {
         json.data.diff.forEach(function (d) {
-          const code = normalizeCode(d.f13 === 116 ? "hk" + String(d.f12).padStart(5, "0") : d.f12);
+          const code = normalizeCode(Number(d.f13) === 116 ? "hk" + String(d.f12).padStart(5, "0") : d.f12);
           if (!code) return;
           out[code] = {
             name: d.f14 || "",
@@ -1328,7 +1330,13 @@ function fetchEastmoney(codes) {
       }
       Object.keys(out).length ? resolve(out) : reject(new Error("eastmoney: empty"));
     };
-    s.onerror = function () { s.remove(); reject(new Error("eastmoney: load error")); };
+    s.onerror = function () {
+      clearTimeout(timer);
+      delete window[cbName];
+      s.remove();
+      reject(new Error("eastmoney: load error"));
+    };
+    s.onload = function () { if (window[cbName]) s.onerror(); };
     document.head.appendChild(s);
   });
 }
@@ -1341,7 +1349,9 @@ function fetchSina(codes) {
     const s = document.createElement("script");
     s.charset = "gbk"; // 新浪接口返回 GBK 编码
     s.src = CONFIG.SINA_API + codes.join(",") + "&_=" + Date.now();
+    const timer = setTimeout(() => s.onerror(), 4500);
     s.onload = function () {
+      clearTimeout(timer);
       s.remove();
       const out = {};
       codes.forEach(function (code) {
@@ -1359,7 +1369,7 @@ function fetchSina(codes) {
       });
       Object.keys(out).length ? resolve(out) : reject(new Error("sina: empty"));
     };
-    s.onerror = function () { s.remove(); reject(new Error("sina: load error")); };
+    s.onerror = function () { clearTimeout(timer); s.remove(); reject(new Error("sina: load error")); };
     document.head.appendChild(s);
   });
 }
@@ -1370,7 +1380,9 @@ function fetchTencent(codes) {
     const s = document.createElement("script");
     s.charset = "gbk";
     s.src = CONFIG.TENCENT_API + codes.concat("whHKDCNY").join(",") + "&_=" + Date.now();
+    const timer = setTimeout(() => s.onerror(), 4500);
     s.onload = function () {
+      clearTimeout(timer);
       s.remove();
       const out = {};
       const fx = String(window.v_whHKDCNY || "").split("~");
@@ -1382,7 +1394,8 @@ function fetchTencent(codes) {
         if (!raw) return;
         const f = raw.split("~"); // 1名称 3当前价 4昨收 5今开 30日期时间(yyyyMMddHHmmss)
         if (f.length < 6) return;
-        const dt = (f[30] || "").replace(/\D/g, "");
+        const dt = (f[30] || "").replace(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/,
+          (_,y,m,d) => y + m.padStart(2,'0') + d.padStart(2,'0')).replace(/\D/g, "");
         out[code] = {
           name: f[1],
           price: parseFloat(f[3]) || 0,
@@ -1394,7 +1407,7 @@ function fetchTencent(codes) {
       });
       Object.keys(out).length ? resolve(out) : reject(new Error("tencent: empty"));
     };
-    s.onerror = function () { s.remove(); reject(new Error("tencent: load error")); };
+    s.onerror = function () { clearTimeout(timer); s.remove(); reject(new Error("tencent: load error")); };
     document.head.appendChild(s);
   });
 }
@@ -1404,23 +1417,30 @@ function getProviderChain() {
   return [["腾讯", fetchTencent], ["东财", fetchEastmoney], ["新浪", fetchSina]];
 }
 
-// 合并行情到 quotes：保留旧名称/昨收，停牌价回退昨收，统一算涨跌
+// A dated HK quote may be useful for valuation while still needing a second source for daily P&L.
+function quoteDay(q) {
+  return q.date || (q.time ? tsToLocalDateStr(q.time) : "");
+}
 function mergeQuotes(map) {
   for (const code in map) {
     const n = map[code], old = quotes[code] || {};
-    const prevClose = n.prevClose || old.prevClose || 0;
-    let price = n.price || 0;
-    if (!price) price = prevClose; // 停牌时当前价为 0，回退用昨收
+    const hk = /^hk/.test(code);
+    const date = quoteDay(n);
+    // Never roll a HK quote back to yesterday, or carry yesterday's previous close into today.
+    if (hk && (!(n.price > 0) || (old.date && date < old.date))) continue;
+    const sameSession = !hk || (date && date === old.date);
+    const prevClose = n.prevClose || (sameSession && old.prevClose) || 0;
+    const price = n.price || prevClose;
     quotes[code] = {
       name: n.name || old.name || "",
-      open: n.open || old.open || 0,
+      open: n.open || (sameSession && old.open) || 0,
       prevClose: prevClose,
       price: price,
       change: prevClose ? price - prevClose : null,
       changePct: prevClose ? (price - prevClose) / prevClose * 100 : null,
       volumeRatio: Number.isFinite(n.volumeRatio) ? n.volumeRatio : null,
       cachedAt: Date.now(),
-      date: n.date || (n.time ? tsToLocalDateStr(n.time) : (old.date || ""))
+      date: date || old.date || ""
     };
   }
   try { localStorage.setItem('ashare_quotes_v1', JSON.stringify(quotes)); } catch(e) {}
@@ -1446,9 +1466,18 @@ async function refreshQuotes() {
     return;
   }
   fetching = true;
+  try {
+    await refreshQuoteBatch(codes);
+  } finally {
+    fetching = false;
+  }
+}
+async function refreshQuoteBatch(codes) {
   await loadFxArchive();
   applyFxPolicy();
   let ok = false, used = "";
+  const hkDay = codes.some(code => /^hk/.test(code)) ? chinaDate() : null;
+  const retryHk = hkDay && !isHkMarketClosed(hkDay);
   let missing = codes.slice();
   for (const item of getProviderChain()) {
     try {
@@ -1457,18 +1486,23 @@ async function refreshQuotes() {
         const valid = {};
         missing.forEach(function (code) {
           const q = map[code];
-          if (q && (q.price > 0 || q.prevClose > 0)) valid[code] = q;
+          if (!q || !(q.price > 0 || q.prevClose > 0)) return;
+          if (/^hk/.test(code) && (!(q.price > 0) || quoteDay(q) > hkDay)) return;
+          valid[code] = q;
         });
         if (!Object.keys(valid).length) continue;
         mergeQuotes(valid);
         ok = true;
         used += (used ? " + " : "") + item[0];
-        missing = missing.filter(function (code) { return !valid[code]; });
+        missing = missing.filter(function (code) {
+          const q = valid[code];
+          if (!q) return true;
+          return retryHk && /^hk/.test(code) && (quoteDay(q) !== hkDay || !(q.prevClose > 0));
+        });
         if (!missing.length) break;
       }
     } catch (e) { /* 该源失败，继续降级 */ }
   }
-  fetching = false;
   if (!ok) {
     toast("行情刷新失败"); // 保留上次数据
   } else {
@@ -1678,7 +1712,7 @@ function calc() {
   let stockValue = 0;   // 股票总市值 = Σ(当前价 × 数量)
   let stockCost = 0;    // 股票总成本 = Σ(成本价 × 数量)
   let todayPnl = 0;     // 今日盈亏按当日交易批次计算：昨仓以昨收为基准，今日买入以买入价为基准
-  let todayComplete = true;
+  let pricedCount = 0, pendingHkCount = 0, otherMissing = false;
   const today = chinaDate();
   const hkHoliday = isHkMarketClosed(today);
   const dayCodes = new Set((state.txs || []).filter(function(tx) {
@@ -1707,17 +1741,25 @@ function calc() {
     const dayRelevant = !hkClosed && (qty > 0 || dayCodes.has(r.code));
     const nativeDayPnl = dayRelevant && q && q.date === today ? calcLiveDayPnl(r.code, qty, q.price, q.prevClose) : null;
     const dayPnl = hkClosed ? null : !dayRelevant ? 0 : (rate && nativeDayPnl !== null ? nativeDayPnl * rate : null);
+    const hkPending = dayRelevant && /^hk/.test(r.code) && dayPnl === null &&
+      (!q || q.date !== today || price === null || !(q.prevClose > 0));
     const dayValueBase = (value || 0) + realizedTodayValue;
     const dayPnlPct = dayValueBase > 0 && dayPnl !== null ? dayPnl / dayValueBase * 100 : null;
     if (qty > 0 && (!rate || price === null)) stockValue = NaN;
     if (value !== null) stockValue += value;
     stockCost += pnlBase;
     if (dayRelevant) {
-      if (dayPnl === null) todayComplete = false;
-      else todayPnl += dayPnl;
+      if (dayPnl === null) {
+        if (hkPending) pendingHkCount++;
+        else otherMissing = true;
+      } else {
+        todayPnl += dayPnl;
+        pricedCount++;
+      }
     }
-    return { row: r, q: q, hkClosed, price: price, value: value, cost: activeCost, pnl: pnl, pnlPct: pnlPct, dayPnl: dayPnl, dayPnlPct: dayPnlPct, dayValueBase: dayValueBase, realizedPnl: realizedPnl };
+    return { row: r, q: q, hkClosed, hkPending, price: price, value: value, cost: activeCost, pnl: pnl, pnlPct: pnlPct, dayPnl: dayPnl, dayPnlPct: dayPnlPct, dayValueBase: dayValueBase, realizedPnl: realizedPnl };
   });
+  const todayComplete = !pendingHkCount && !otherMissing;
   const totalPnl = items.reduce(function (sum, it) { return sum + (it.pnl || 0); }, 0); // 累计总盈亏 = 已实现 + 未实现
   const totalPnlPct = stockCost > 0 ? totalPnl / stockCost * 100 : null;
   return {
@@ -1728,6 +1770,9 @@ function calc() {
     totalAsset: stockValue + state.cash,                          // 总资产 = 股票市值 + 现金
     todayPnl: todayComplete ? todayPnl : null,
     todayComplete: todayComplete,
+    // This is display-only. A partial result must never become the closing snapshot.
+    pricedSubtotal: pendingHkCount && pricedCount && !otherMissing ? todayPnl : null,
+    pendingHkCount,
     totalPnl: Number.isFinite(stockValue) ? totalPnl : null,
     totalPnlPct: totalPnlPct
   };
@@ -1758,13 +1803,16 @@ function renderOverview() {
   $("cashValue").textContent = fmt(c.cash);
 
   const tp = $("todayPnl");
-  tp.textContent = c.todayPnl === null ? "--" : fmtSigned(c.todayPnl);
+  const subtotal = c.pricedSubtotal !== null;
+  tp.textContent = subtotal ? fmtSigned(c.pricedSubtotal) + '（已报价小计）' :
+    (c.pendingHkCount && c.todayPnl === null ? '待报价' : fmtSigned(c.todayPnl));
   tp.title = "逐股计算：当前市值＋今日卖出收入－今日买入支出－昨日持仓按昨收估值。";
   let detail=$('pnlCalculation');
   if (!detail) { detail=document.createElement('div'); detail.id='pnlCalculation'; detail.style.cssText='font-size:12px;line-height:1.6;margin-top:8px;overflow-wrap:anywhere'; tp.parentNode.appendChild(detail); }
-  detail.textContent=chinaDate()+' · 按录入的交易日期逐股汇总（含今日清仓），不计转入、转出及调平。港股持仓按参考中间价估值，交易现金按流水记录，A 股扣已录入卖出税费；港股以手工净到账结算，未填前为未扣费预估；不含隔夜汇兑损益。'+(c.todayComplete ? '' : '部分行情未更新至今日、汇率缺失或持仓与流水不一致，暂不显示合计。');
+  detail.textContent=chinaDate()+' · 按录入的交易日期逐股汇总（含今日清仓），不计转入、转出及调平。港股持仓按参考中间价估值，交易现金按流水记录，A 股扣已录入卖出税费；港股以手工净到账结算，未填前为未扣费预估；不含隔夜汇兑损益。'+(c.todayComplete || subtotal ? '' : '部分行情未更新至今日、汇率缺失或持仓与流水不一致，暂不显示合计。');
+  if (c.pendingHkCount) detail.textContent = c.pendingHkCount + ' 只港股待报价，收到当日行情后自动计入。' + detail.textContent;
   if (c.items.some(it => it.hkClosed)) detail.textContent += ' 港股休市，港股个股不计入今日盈亏。';
-  tp.className = "v " + pnlClass(c.todayPnl);
+  tp.className = "v " + pnlClass(subtotal ? c.pricedSubtotal : c.todayPnl);
 
   const ap = $("totalPnl");
   ap.textContent = state.rows.length ? fmtSigned(c.totalPnl) : "--";
@@ -1831,7 +1879,7 @@ function comparePortrait(a,b) {
 }
 function currentPortraitRows() {
   return calc().items.filter(function(it) { return Number.isFinite(Number(it.row.qty)) && Number(it.row.qty) > 0; }).map(function(it) {
-    return { code:it.row.code, hkClosed:it.hkClosed, name:getStockName(it.row.code)||'未知', tags:getStockTags(it.row.code), q:it.q,
+    return { code:it.row.code, hkClosed:it.hkClosed, hkPending:it.hkPending, name:getStockName(it.row.code)||'未知', tags:getStockTags(it.row.code), q:it.q,
       qty:Number(it.row.qty), price:it.price, changePct:it.q ? it.q.changePct : null, value:it.value, pnl:it.pnl, pnlPct:it.pnlPct, dayPnl:it.dayPnl };
   });
 }
@@ -1840,7 +1888,7 @@ function renderPortrait(rows) {
   const header = '<tr><th>#</th>' + columns.map(function(c) { return '<th><button onclick="sortPortrait(\''+c[0]+'\')">'+c[1]+(portraitSort===c[0] ? (portraitDirection===1?' ↑':' ↓'):'')+'</button></th>'; }).join('') + '<th>标签</th></tr>';
   $('portraitTable').innerHTML = '<table><thead>'+header+'</thead><tbody>'+rows.slice().sort(comparePortrait).map(function(r,i) {
     const q=r.q||{}, digits=/^hk/.test(r.code)?3:2;
-    return '<tr><td>'+(i+1)+'</td><td>'+escapeHtml(r.name)+'<small>'+escapeHtml(r.code.toUpperCase())+'</small></td><td class="'+pnlClass(r.changePct)+'">'+fmtSigned(r.changePct)+'%</td><td class="'+pnlClass(r.changePct)+'">'+fmt(r.price,digits)+'</td><td>'+fmt(r.qty,0)+'</td><td>'+fmt(q.volumeRatio)+'</td><td>'+fmt(r.value)+'</td><td class="'+pnlClass(r.pnl)+'">'+fmtSigned(r.pnl)+'</td><td class="'+pnlClass(r.pnlPct)+'">'+fmtSigned(r.pnlPct)+(r.pnlPct == null?'':'%')+'</td><td class="'+pnlClass(r.dayPnl)+'">'+(r.hkClosed?'休市':fmtSigned(r.dayPnl))+'</td><td class="'+pnlClass(q.change)+'">'+fmtSigned(q.change,digits)+'</td><td class="tags" title="'+escapeHtml(r.tags.join(' / '))+'">'+escapeHtml(r.tags.join(' / '))+'</td></tr>';
+    return '<tr><td>'+(i+1)+'</td><td>'+escapeHtml(r.name)+'<small>'+escapeHtml(r.code.toUpperCase())+'</small></td><td class="'+pnlClass(r.changePct)+'">'+fmtSigned(r.changePct)+'%</td><td class="'+pnlClass(r.changePct)+'">'+fmt(r.price,digits)+'</td><td>'+fmt(r.qty,0)+'</td><td>'+fmt(q.volumeRatio)+'</td><td>'+fmt(r.value)+'</td><td class="'+pnlClass(r.pnl)+'">'+fmtSigned(r.pnl)+'</td><td class="'+pnlClass(r.pnlPct)+'">'+fmtSigned(r.pnlPct)+(r.pnlPct == null?'':'%')+'</td><td class="'+pnlClass(r.dayPnl)+'">'+(r.hkClosed?'休市':r.hkPending?'待报价':fmtSigned(r.dayPnl))+'</td><td class="'+pnlClass(q.change)+'">'+fmtSigned(q.change,digits)+'</td><td class="tags" title="'+escapeHtml(r.tags.join(' / '))+'">'+escapeHtml(r.tags.join(' / '))+'</td></tr>';
   }).join('')+'</tbody></table>' + (rows.length ? '' : '<div class="empty">暂无当前持仓</div>');
 }
 function renderWatchlists() {
@@ -1930,7 +1978,7 @@ function renderStockSection(parent, title, items) {
       '<div class="holding-grid">' +
         '<div><div class="label">当前价</div><div class="v big ' + pnlClass(q ? q.change : null) + '">' +
           (item.price !== null ? fmt(item.price) : "--") + '</div></div>' +
-        '<div><div class="label">' + (item.hkClosed ? '最近涨跌幅' : '日涨跌幅') + '</div><div class="v big ' + pnlClass(q ? q.changePct : null) + '">' +
+        '<div><div class="label">' + (item.hkClosed || item.hkPending ? '最近涨跌幅' : '日涨跌幅') + '</div><div class="v big ' + pnlClass(q ? q.changePct : null) + '">' +
           (q && q.changePct !== null ? fmtSigned(q.changePct) + "%" : "--") + '</div></div>' +
         '<div><div class="label">成本价 / 数量</div><div class="v">' + (item.hasPositionRecord ? fmt(item.cost) + " / " + fmt(item.qty, 0) : "--") + '</div></div>' +
         '<div><div class="label">市值</div><div class="v">' + (item.value !== null ? fmt(item.value) : "--") + '</div></div>' +
@@ -1939,7 +1987,7 @@ function renderStockSection(parent, title, items) {
         '<div><div class="label">累计盈亏率</div><div class="v ' + pnlClass(item.pnlPct) + '">' +
           (item.pnlPct !== null ? fmtSigned(item.pnlPct) + "%" : "--") + '</div></div>' +
         '<div><div class="label">当日盈亏</div><div class="v ' + pnlClass(item.dayPnl) + '">' +
-          (item.hkClosed ? '休市' : fmtSigned(item.dayPnl)) + '</div></div>' +
+          (item.hkClosed ? '休市' : item.hkPending ? '待报价' : fmtSigned(item.dayPnl)) + '</div></div>' +
         '<div><div class="label">当日盈亏率</div><div class="v ' + pnlClass(item.dayPnlPct) + '">' +
           (item.dayPnlPct !== null ? fmtSigned(item.dayPnlPct) + "%" : "--") + '</div></div>' +
       '</div>';
@@ -2137,6 +2185,7 @@ function buildStockCards(noteDate) {
       pnl: pnl,
       pnlPct: pnlBase > 0 && pnl !== null ? pnl / pnlBase * 100 : (it ? it.pnlPct : null),
       hkClosed: it && it.hkClosed,
+      hkPending: it && it.hkPending,
       dayPnl: it ? it.dayPnl : null,
       dayPnlPct: it ? it.dayPnlPct : null,
       dayValueBase: it ? it.dayValueBase : 0,
@@ -2161,6 +2210,7 @@ function buildStockCards(noteDate) {
       pnl: it.pnl,
       pnlPct: it.pnlPct,
       hkClosed: it.hkClosed,
+      hkPending: it.hkPending,
       dayPnl: it.dayPnl,
       dayPnlPct: it.dayPnlPct,
       dayValueBase: it.dayValueBase,
