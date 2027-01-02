@@ -57,6 +57,15 @@
     display: flex; align-items: center; justify-content: space-between;
     padding: 8px 4px 12px;
   }
+  .topbar { flex-wrap: wrap; gap: 8px; }
+  .topbar .panorama-link {
+    margin-left: auto; min-height: 40px; padding: 8px 12px;
+    font-size: 14px; text-decoration: none; gap: 6px;
+  }
+  .panorama-link small { font-weight: 400; }
+  @media (max-width: 480px) {
+    .topbar .panorama-link { order: 1; flex-basis: 100%; }
+  }
   .topbar h1 { font-size: 18px; margin: 0; font-weight: 700; }
   .mode-badge {
     font-size: 11px; padding: 2px 8px; border-radius: 10px; margin-left: 8px;
@@ -290,6 +299,7 @@
   <!-- 顶栏：标题 + 主题切换 -->
   <div class="topbar">
     <h1>📈 A股持仓看板<span class="mode-badge" id="modeBadge">编辑模式</span></h1>
+    <a class="btn btn-primary panorama-link" href="http://127.0.0.1:18753/" target="_blank" rel="noopener noreferrer" title="在新标签页打开，需本机运行市场全景服务">新版市场全景 <small>本机 ↗</small></a>
     <button class="theme-btn" id="themeBtn" title="切换暗色/浅色">🌙</button>
   </div>
 
